@@ -14,8 +14,8 @@ This note measures the **current multinomial logistic model** (ELO + style + mat
 > built by `build_xyw_for_fights` was affected — bespoke, XGBoost and the ELO-only baseline
 > alike. The holdout cutoff did not help: the rows themselves contained future information.
 >
-> §3, §3.1 and §4 below are recomputed with point-in-time ELO. §5 has **not** been recomputed
-> and is still leak-contaminated — see the warning there. Reproduce with
+> §3, §3.1 and §4 below are recomputed with point-in-time ELO. §5 points at archived yearly
+> metrics only and must not be used for decisions. Reproduce with
 > `python scripts/dev/rebuild_efficacy_table.py --ab`, whose `--ab` column reruns the pre-fix
 > code path and recovers the previously published values, confirming the provenance of the change.
 
@@ -27,9 +27,9 @@ This note measures the **current multinomial logistic model** (ELO + style + mat
 |------|--------|
 | Regression era floor | `master_start_year = 2005` |
 | Training cutoff | Tier‑1 rows with `fight_date < 2023-01-01` feed the regression fit (when holdout is on) |
-| Pristine **evaluation** cohort | **Calendar years 2023, 2024, 2025** only — decisive Tier‑1, fighter A (matches Phase 3 / `first_run_report.json`; not open-ended `≥ 2023`) |
-| Frozen hyperparameters | **`frozen_winner_config`** in [`docs/first_run_report.json`](first_run_report.json) (selection ends 2022; pristine uses this config without re-search) |
-| Report snapshot | `generated_utc`: **2026-04-24** (see JSON) — **superseded for §4**: those stored metrics predate the point-in-time ELO fix. §4 is recomputed from the current CSV; `first_run_report.json` itself has not been regenerated. |
+| Pristine **evaluation** cohort | **Calendar years 2023, 2024, 2025** only — decisive Tier‑1, fighter A (matches Phase 3 pristine eval; not open-ended `≥ 2023`) |
+| Frozen hyperparameters | Same values as [`src/config.py`](../src/config.py) and **`frozen_winner_config`** in [`docs/first_run_report.json`](first_run_report.json) (selection ends 2022; pristine uses this config without re-search) |
+| Report snapshot | `generated_utc`: **2026-04-24** in the JSON file. Stored **metrics** in that file predate the point-in-time ELO fix and are leak-contaminated. §4 is recomputed from the current CSV. |
 | Cohort size | **1,529** decisive A-side Tier‑1 fights in 2023–2025. Note this is *not* the same slice as `eval-holdout`, which scores every row with `fight_date >= 2023-01-01` and pulls in 2026 cards (**1,742** on the current CSV). Compare §4 numbers only against the pristine cohort. |
 
 Production defaults in [`src/config.py`](../src/config.py) match that frozen winner unless you override at train time.
@@ -165,51 +165,17 @@ the old fit should be treated as void
 
 ## 5. Performance over time (selection → pristine)
 
-> **⚠ Not recomputed — these numbers are leak-contaminated.** Everything in §5 is read from
-> [`first_run_report.json`](first_run_report.json), which was generated before the point-in-time
-> ELO fix. Regenerating it means re-running the Phase‑3 harness (§6.2), not just re-scoring, so
-> it is left as-is and flagged rather than silently updated. Expect the same direction of change
-> as §4 — roughly +0.3 nats of log-loss and a large accuracy drop in every row — and treat the
-> yearly *trajectory* as unverified. The §4 pristine pool below is superseded by the recomputed
-> §4 table.
+> **Superseded for metrics.** [`docs/first_run_report.json`](first_run_report.json) still holds
+> **`frozen_winner_config`** and year-by-year forward scores from **2026-04-24**, generated
+> before the point-in-time ELO fix. Those stored scores are **leak-contaminated** (same bug as
+> the old §4 numbers). **Do not cite them.** Use **§4** for pristine 2023-2025 headline metrics.
+> To rebuild selection-year curves honestly, re-run the Phase 3 harness (§6.2) and commit a
+> new report JSON.
 
-The committed JSON records **forward** multiclass metrics **year by year**:
+**Protocol reminder (still valid):**
 
-- **Selection regime (2007–2022):** configuration was re-selected each year (random search / warm start per [`hyperparameter-tuning.md`](hyperparameter-tuning.md)); yearly forward scores are **diagnostic**, not a single static model curve.
-- **Pristine (2023–2025):** **one** frozen 2022 winner — no further knob search.
-
-### 5.1 Selection years (forward eval, n and scores)
-
-| Year | n fights | Mean LL | Accuracy |
-|------|----------|---------|----------|
-| 2007 | 168 | 1.668 | 25.0% |
-| 2008 | 201 | 1.662 | 23.9% |
-| 2009 | 212 | 1.582 | 31.6% |
-| 2010 | 249 | 1.639 | 24.9% |
-| 2011 | 295 | 1.579 | 31.5% |
-| 2012 | 331 | 1.548 | 30.2% |
-| 2013 | 375 | 1.515 | 33.3% |
-| 2014 | 493 | 1.513 | 33.5% |
-| 2015 | 462 | 1.508 | 34.6% |
-| 2016 | 483 | 1.538 | 34.6% |
-| 2017 | 445 | 1.519 | 34.2% |
-| 2018 | 468 | 1.550 | 36.1% |
-| 2019 | 505 | 1.498 | 38.8% |
-| 2020 | 442 | 1.493 | 35.1% |
-| 2021 | 495 | 1.520 | 40.4% |
-| 2022 | 505 | 1.452 | 34.9% |
-
-**Selection block pooled (2007–2022):** n = **6,129**, mean log-loss ≈ **1.532**, accuracy ≈ **33.9%**, macro F1 ≈ **0.253** (from aggregating `first_run_report.json` rows).
-
-### 5.2 Pristine years (frozen 2022 config)
-
-| Year | n | Mean LL | Accuracy |
-|------|---|---------|----------|
-| 2023 | 503 | 1.408 | 37.8% |
-| 2024 | 511 | 1.357 | 42.5% |
-| 2025 | 515 | 1.333 | 43.5% |
-
-Pooled pristine: §4. Trajectory is **flat to mildly improving** in log-loss across 2023–2025 on this snapshot — consistent with “no obvious post-freeze collapse,” though year-to-year variation is noisy.
+- **Selection regime (2007–2022):** configuration was re-selected each year (random search / warm start per [`hyperparameter-tuning.md`](hyperparameter-tuning.md)).
+- **Pristine (2023–2025):** one frozen 2022 winner with no further knob search.
 
 ---
 
@@ -249,7 +215,7 @@ A **multiclass XGBoost** reference is implemented as a **standalone script** (op
 | **Script** | [`scripts/dev/benchmark_xgboost_vs_holdout.py`](../scripts/dev/benchmark_xgboost_vs_holdout.py) |
 | **Install** | `pip install xgboost` or `pip install -r requirements-benchmark.txt` |
 | **Features** | [`MMAPredictor.build_xyw_for_fights`](../src/pipeline.py) — same construction as `train_regression` |
-| **Split** | **Train:** `fight_date < holdout_start` (default `2023-01-01`). **Test (default):** only Tier‑1 fights in **`--eval-years`** (default `2023,2024,2025`) — same **pristine** cohort as [`first_run_report.json`](first_run_report.json), not every row with `fight_date ≥ holdout` (which would pull in **2026+** as your CSV grows). Use `--eval-mode expanding` for that behavior. |
+| **Split** | **Train:** `fight_date < holdout_start` (default `2023-01-01`). **Test (default):** only Tier‑1 fights in **`--eval-years`** (default `2023,2024,2025`) — same **pristine** cohort as §1 and Phase 3, not every row with `fight_date ≥ holdout` (which would pull in **2026+** as your CSV grows). Use `--eval-mode expanding` for that behavior. |
 | **Flags** | `--sample-weight recency` weights training rows (point L-BFGS is still unweighted); `--fit-logistic` fits [`MultinomialLogisticModel`](../src/model/regression.py) on identical `X_train` for a same-day head-to-head |
 | **Metrics** | [`tier1_slice_score_from_probs`](../src/eval/fight_scoring.py) — same slice as `score_tier1_fight_slice` |
 
@@ -282,4 +248,4 @@ Remaining roadmap: optional SHAP / calibration_bins if you promote GBDT; otherwi
 - [`hyperparameter-tuning.md`](hyperparameter-tuning.md) — selection vs pristine protocol  
 - [`validation-and-few-shot.md`](validation-and-few-shot.md) — leakage and split discipline  
 - [`elo-modeling-status.md`](elo-modeling-status.md) — what ELO does and does not feed today  
-- [`first_run_report.json`](first_run_report.json) — machine-readable yearly metrics + `frozen_winner_config`
+- [`first_run_report.json`](first_run_report.json) — `frozen_winner_config` and archived yearly rows (metrics superseded, see §5)

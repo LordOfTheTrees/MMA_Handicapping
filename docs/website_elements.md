@@ -100,8 +100,10 @@ Modeled after `2023-03-04_split_barrier.png`:
 
 ---
 
-### 3. Hypothetical Bout *(subscribers only)*
-- **Top-level navigation tab** — visible to all users but gated; non-subscribers are prompted to subscribe on click
+### 3. Hypothetical Bout
+- **Top-level navigation tab** — visible to all users
+- **Free users:** one hypothetical prediction total, and never for a matchup on the current upcoming event slate (current-slate bouts stay on the subscription tier)
+- **Subscribers:** unlimited hypothetical matchups including scenario modeling on the current slate
 - Allows a user to input any two fighters and a hypothetical weight class and receive a full `PredictionResult` output
 - Same page layout as the Single Bout Prediction page (days idle → Cauchy warning → probability bar → CI summary → feature vector → interpretability layer)
 - **Days idle** is user-adjustable per corner for scenario modeling
@@ -178,7 +180,7 @@ Modeled after `2023-03-04_split_barrier.png`:
 | Fighter search & profiles | ✅ Full access | ✅ Full access |
 | ELO rankings | ✅ Full access | ✅ Full access |
 | ELO trajectory chart | ❌ Blurred teaser | ✅ Unlocked |
-| Hypothetical Bout tab | ❌ Locked (subscribe prompt on click) | ✅ Full access |
+| Hypothetical Bout tab | ✅ One free run (not on current slate) | ✅ Full access |
 
 ### Prediction Locking Rules
 - **Only the next event that has not yet started** is open for free predictions
@@ -186,9 +188,8 @@ Modeled after `2023-03-04_split_barrier.png`:
 - Once an event starts, the prediction window closes
 
 ### Payment Provider
-- **Decision pending** — Stripe is the leading candidate (industry standard, well-documented)
-- To be evaluated comparatively before implementation
-- *Pin: schedule a comparative evaluation of payment providers (Stripe vs. alternatives)*
+- **Stripe** (integrated billing path in the web repo)
+- **Subscription price** is not finalized in product docs yet
 
 ---
 
