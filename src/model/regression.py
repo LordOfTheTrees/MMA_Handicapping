@@ -230,6 +230,29 @@ def column_scales(X: np.ndarray) -> np.ndarray:
     return scales
 
 
+#: Rough per-row curvature of the multinomial NLL along one standardised column
+#: (~ p(1-p) averaged over classes). Only sets the balance between data and penalty
+#: curvature in :func:`preconditioner_scales`; any value of this order works.
+_CURVATURE_PER_ROW = 0.2
+
+
+def preconditioner_scales(X: np.ndarray, l2: "float | np.ndarray") -> np.ndarray:
+    """
+    Per-column divisor that makes each coefficient direction's curvature ~1.
+
+    Raw-space curvature along column ``j`` is roughly ``c·N·sd_j² + 2·λ_j`` (data + L2).
+    Dividing the column by ``sqrt(sd_j² + 2·λ_j / (c·N))`` brings both parts to O(1). With a
+    negligible penalty this is just the column SD; with a very strong one (a feature the
+    empirical-Bayes step has effectively switched off) the penalty would otherwise dominate
+    and stall L-BFGS again. It is still a pure change of variables — the objective and its
+    minimiser do not depend on it.
+    """
+    base = column_scales(X)
+    n = max(int(X.shape[0]), 1)
+    lam = np.broadcast_to(np.asarray(l2, dtype=np.float64), base.shape)
+    return np.sqrt(base ** 2 + 2.0 * lam / (_CURVATURE_PER_ROW * n))
+
+
 def _nll_and_grad(
     params: np.ndarray,
     X: np.ndarray,
@@ -428,7 +451,7 @@ class MultinomialLogisticModel:
             scale = column_scales(X)
             penalty_scale = None            # penalise scaled coefficients (different prior)
         elif precondition:
-            scale = column_scales(X)
+            scale = preconditioner_scales(X, l2)
             penalty_scale = scale           # penalise raw coefficients (same objective)
         else:
             scale = None

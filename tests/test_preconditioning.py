@@ -188,3 +188,22 @@ def test_old_pickle_without_precondition_fields_loads() -> None:
     restored.__setstate__(state)
     assert restored.preconditioned is False
     assert restored.l2_per_feature is None
+
+
+def test_converges_from_zero_when_some_features_are_penalised_off() -> None:
+    """
+    Empirical Bayes can put an enormous strength on a group it switches off. Scaling by SD
+    alone then leaves that direction penalty-dominated and L-BFGS stalls from a cold start
+    (seen on bootstrap refits). The preconditioner folds the penalty into the scale.
+    """
+    X, y = _informative_wide_scale_problem()
+    lam = np.full(X.shape[1], 1e-4)
+    lam[1] = 5e10        # the 3000-scale "age-like" column switched off
+    lam[6] = 1e8         # a small-scale column switched off
+    m = MultinomialLogisticModel(X.shape[1]).fit(X, y, l2_per_feature=lam, max_iter=2000, strict=True)
+    assert m.converged is True
+    assert m.n_iter < 300
+    raw = MultinomialLogisticModel(X.shape[1]).fit(
+        X, y, l2_per_feature=lam, max_iter=50_000, ftol=1e-15, gtol=1e-10, precondition=False
+    )
+    assert m.final_loss <= raw.final_loss + 1e-6 * abs(raw.final_loss)

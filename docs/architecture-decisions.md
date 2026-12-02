@@ -584,7 +584,9 @@ cap with `scipy success=False`; PR #9 only made that fatal. Phase-3 tuning (§4 
 - **Precondition, same objective** (`ModelConfig.lbfgs_precondition = True`). Optimise over
   `X / column_std` but keep the L2 term on raw coefficients (`λ·Σ(W_s/s)²`). Same minimiser,
   same meaning of `l2_lambda`, no new prior — only conditioning changes. Old pickles are
-  migrated to it. Strict convergence stays on.
+  migrated to it. Strict convergence stays on. The per-column divisor is
+  `sqrt(sd² + 2λ_j/(c·N))` (`preconditioner_scales`), so a feature the empirical-Bayes
+  step switches off with a huge λ does not make the problem stiff again.
 - **Vectorised loss**; the Huber branch is removed. `huber_delta` stays as an inert key for
   the export contract.
 - **Penalty per SD is rejected as a default** (`standardize_features` stays off): equal L2
