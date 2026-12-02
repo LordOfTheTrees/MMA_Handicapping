@@ -72,6 +72,12 @@ def _bootstrap_env_threads_for_workers() -> None:
     os.environ.setdefault("VECLIB_MAXIMUM_THREADS", "1")
 
 
+def _l2_vector(config: ModelConfig) -> Optional[np.ndarray]:
+    """Per-feature L2 strengths chosen at train time (empirical Bayes), else ``None``."""
+    v = getattr(config, "l2_per_feature", None)
+    return None if v is None else np.asarray(v, dtype=float)
+
+
 def _bootstrap_train_one(
     X_train: np.ndarray,
     y_train: np.ndarray,
@@ -98,6 +104,8 @@ def _bootstrap_train_one(
             # Match the point fit: these draws describe uncertainty around it, so they
             # must carry the same regularisation. W returns in raw space regardless.
             standardize=getattr(m, "standardize_features", False),
+            precondition=getattr(m, "lbfgs_precondition", True),
+            l2_per_feature=_l2_vector(m),
         )
         if model_b.W is not None:
             return np.asarray(model_b.W, dtype=float).copy()
@@ -155,6 +163,8 @@ def _bootstrap_ci_predict_one(
             # Match the point fit: these draws describe uncertainty around it, so they
             # must carry the same regularisation. W returns in raw space regardless.
             standardize=getattr(m, "standardize_features", False),
+            precondition=getattr(m, "lbfgs_precondition", True),
+            l2_per_feature=_l2_vector(m),
         )
         return model_b.predict_proba(np.asarray(x, dtype=float))
     except Exception:
@@ -453,6 +463,8 @@ def bootstrap_ci(
                     ftol=getattr(config, "lbfgs_ftol", 1e-12),
                     gtol=getattr(config, "lbfgs_gtol", 1e-7),
                     standardize=getattr(config, "standardize_features", False),
+                    precondition=getattr(config, "lbfgs_precondition", True),
+                    l2_per_feature=_l2_vector(config),
                 )
                 x_pred = x.copy()
                 x_pred[0] += (

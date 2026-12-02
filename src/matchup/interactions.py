@@ -85,6 +85,23 @@ FEATURE_GROUPS: Dict[str, Tuple[str, ...]] = {
 }
 
 
+#: Groups that share one L2 prior precision under ``ModelConfig.penalty_mode =
+#: "empirical_bayes"``. A group may only contain features measured in the same units and
+#: built the same way — a shared precision is a claim that one unit of each is equally
+#: plausible a priori. Hence the physical attributes are NOT grouped: cm, days and a 0/1
+#: indicator have nothing in common. Per-feature groups for everything would be automatic
+#: relevance determination, which is known to over-prune weak-but-real features (the
+#: matchup terms), so same-construction features are pooled.
+PENALTY_GROUPS: Dict[str, Tuple[str, ...]] = {
+    "elo": ("elo_differential",),
+    "style_axis_diffs": FEATURE_GROUPS["style_axis_diffs"],
+    "matchup_interactions": FEATURE_GROUPS["matchup_interactions"],
+    "reach": ("reach_diff_cm",),
+    "height": ("height_diff_cm",),
+    "stance": ("stance_mismatch",),
+    "age": ("age_diff_days",),
+}
+
 def build_matchup_features(
     elo_a: ELOState,
     elo_b: ELOState,

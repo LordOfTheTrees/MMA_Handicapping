@@ -103,7 +103,7 @@ def test_unregularised_fits_agree_on_predictions() -> None:
     X, y = _wide_scale_problem()
     kw = dict(max_iter=20_000, ftol=1e-15, gtol=1e-10)
 
-    raw = MultinomialLogisticModel(n_features=X.shape[1], l2_lambda=0.0).fit(X, y, **kw)
+    raw = MultinomialLogisticModel(n_features=X.shape[1], l2_lambda=0.0).fit(X, y, precondition=False, **kw)
     std = MultinomialLogisticModel(n_features=X.shape[1], l2_lambda=0.0).fit(
         X, y, standardize=True, **kw
     )
@@ -129,7 +129,7 @@ def test_scaled_fit_reaches_a_lower_or_equal_loss() -> None:
     """Better conditioning should not make the optimiser do worse on the same objective."""
     X, y = _wide_scale_problem()
     kw = dict(max_iter=20_000, ftol=1e-15, gtol=1e-10)
-    raw = MultinomialLogisticModel(n_features=X.shape[1], l2_lambda=0.0).fit(X, y, **kw)
+    raw = MultinomialLogisticModel(n_features=X.shape[1], l2_lambda=0.0).fit(X, y, precondition=False, **kw)
     std = MultinomialLogisticModel(n_features=X.shape[1], l2_lambda=0.0).fit(
         X, y, standardize=True, **kw
     )
@@ -141,7 +141,7 @@ def test_scaling_reduces_iterations_on_badly_conditioned_input() -> None:
     """The practical payoff: fewer L-BFGS steps to the same place."""
     X, y = _wide_scale_problem()
     kw = dict(max_iter=20_000, ftol=1e-15, gtol=1e-10)
-    raw = MultinomialLogisticModel(n_features=X.shape[1], l2_lambda=0.0).fit(X, y, **kw)
+    raw = MultinomialLogisticModel(n_features=X.shape[1], l2_lambda=0.0).fit(X, y, precondition=False, **kw)
     std = MultinomialLogisticModel(n_features=X.shape[1], l2_lambda=0.0).fit(
         X, y, standardize=True, **kw
     )
@@ -165,7 +165,7 @@ def test_scaled_fit_leaves_W_in_raw_feature_space() -> None:
 
 def test_feature_scale_records_the_path_taken() -> None:
     X, y = _wide_scale_problem()
-    plain = MultinomialLogisticModel(n_features=X.shape[1]).fit(X, y)
+    plain = MultinomialLogisticModel(n_features=X.shape[1]).fit(X, y, precondition=False)
     assert plain.feature_scale is None
 
     scaled = MultinomialLogisticModel(n_features=X.shape[1]).fit(X, y, standardize=True)
@@ -181,7 +181,7 @@ def test_regularised_fits_differ_because_the_penalty_is_now_scale_free() -> None
     """
     X, y = _wide_scale_problem()
     kw = dict(max_iter=20_000, ftol=1e-15, gtol=1e-10)
-    raw = MultinomialLogisticModel(n_features=X.shape[1], l2_lambda=1e-2).fit(X, y, **kw)
+    raw = MultinomialLogisticModel(n_features=X.shape[1], l2_lambda=1e-2).fit(X, y, precondition=False, **kw)
     std = MultinomialLogisticModel(n_features=X.shape[1], l2_lambda=1e-2).fit(
         X, y, standardize=True, **kw
     )

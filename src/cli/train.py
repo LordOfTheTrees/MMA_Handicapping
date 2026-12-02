@@ -66,11 +66,16 @@ def register_train_arguments(p: argparse.ArgumentParser) -> None:
     p.add_argument(
         "--standardize-features",
         action="store_true",
-        help="Fit on column-scaled features, then transform coefficients back to raw space "
-        "(ModelConfig.standardize_features). Makes l2_lambda scale-free and cuts L-BFGS "
-        "iterations sharply. NOTE: it also changes what l2_lambda means, so the shipped "
-        "tuned value no longer applies — measure with "
-        "scripts/dev/benchmark_feature_scaling.py and re-run Phase-3 tuning first.",
+        help="Penalise standardised coefficients (ModelConfig.standardize_features): a "
+        "different prior (equal L2 per standard deviation), not a speed-up — the "
+        "optimiser is already preconditioned by default. For comparison only.",
+    )
+    p.add_argument(
+        "--penalty-mode",
+        choices=("uniform", "empirical_bayes"),
+        default=None,
+        help="How L2 strengths are chosen (ModelConfig.penalty_mode). 'empirical_bayes' "
+        "estimates one strength per feature group from the training data.",
     )
 
 
@@ -135,9 +140,12 @@ def cmd_train(args: argparse.Namespace) -> None:
     if getattr(args, "standardize_features", False):
         config.model.standardize_features = True
         print(
-            "  Feature scaling: ON — fitting on column-scaled features (W is still exported "
-            "in raw space). l2_lambda is scale-free in this mode; make sure it was tuned for it."
+            "  Standardised penalty: ON — L2 applies per standard deviation (W is still "
+            "exported in raw space). This is a different prior; comparison use only."
         )
+    if getattr(args, "penalty_mode", None):
+        config.model.penalty_mode = args.penalty_mode
+        print(f"  Penalty mode: {config.model.penalty_mode}")
 
     predictor = MMAPredictor(config)
 

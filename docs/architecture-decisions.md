@@ -562,6 +562,58 @@ does not remove max-edge bias). Full Kelly on the same point `P`. Putting lines 
 
 ---
 
+## ADR-29: Converge the regression; choose penalty strengths from data, not by hand
+
+**Status:** accepted (2026-12). Penalty choice pending the walk-forward run below.
+
+**Context.** The 2026-12 monthly retrain failed with `ConvergenceError`. It was not a new
+fault: the Oct and Nov 2026 monthly retrains had also stopped at the 10,000-iteration
+cap with `scipy success=False`; PR #9 only made that fatal. Phase-3 tuning (§4 of
+`hyperparameter-tuning.md`) never converged either. Causes:
+
+1. The 12 raw feature columns span ~4 orders of magnitude, so the raw-space problem is
+   badly conditioned. The flat directions of the loss are the small-scale style and matchup
+   coefficients, so stopping early shrank exactly those terms toward zero — an implicit
+   penalty nobody chose.
+2. `l2_lambda ≈ 1.3e-4` against a loss summed over ~8.4k fights is negligible, so the
+   "harsh L2" seen on matchup terms was early stopping, not the penalty.
+3. The "Huber" loss had two identical branches; `huber_delta` never did anything.
+
+**Decision.**
+
+- **Precondition, same objective** (`ModelConfig.lbfgs_precondition = True`). Optimise over
+  `X / column_std` but keep the L2 term on raw coefficients (`λ·Σ(W_s/s)²`). Same minimiser,
+  same meaning of `l2_lambda`, no new prior — only conditioning changes. Old pickles are
+  migrated to it. Strict convergence stays on.
+- **Vectorised loss**; the Huber branch is removed. `huber_delta` stays as an inert key for
+  the export contract.
+- **Penalty per SD is rejected as a default** (`standardize_features` stays off): equal L2
+  per standard deviation is a prior that does not fit ELO (should dominate),
+  `stance_mismatch` (binary, symmetric), or age (nonlinear).
+- **Data-chosen strengths available** (`penalty_mode = "empirical_bayes"`): one prior
+  precision per `PENALTY_GROUPS` group, estimated on every retrain by evidence maximisation
+  (`src/model/evidence.py`). Groups pool only same-construction features (style diffs;
+  matchup interactions); physical attributes are separate because their units differ.
+  Per-feature ARD is avoided because it over-prunes weak-but-real terms.
+- **Selection rule.** `scripts/evaluate_candidates.py` (run in Actions by
+  `model-evaluation.yml`) compares `shipped_raw`, `converged_uniform` and `empirical_bayes`
+  on expanding walk-forward years. Adopt `empirical_bayes` only if it beats
+  `converged_uniform` by more than 2 paired standard errors of per-fight log-loss;
+  otherwise ship `converged_uniform`. Adoption = `weekly_update.py retrain --penalty-mode
+  empirical_bayes` once in the monthly workflow (the choice is then saved in the pickle).
+
+**Consequences.** The 2026-12 model differs from 2026-11's: it is the converged solution of
+the same objective. Exported coefficients (and mma.ai predictions) shift accordingly;
+`shipped_raw` vs `converged_uniform` in the evaluation quantifies by how much. The Phase-3
+`l2_lambda` / `huber_delta` values are superseded as "tuned" results.
+
+**Not decided here.** Feature-level changes (missing-value indicators for reach / height /
+age, a nonlinear age term) change the feature vector length and therefore mma.ai's
+inference contract; each is to be judged on the same walk-forward against the adopted
+penalty and shipped with a coordinated mma.ai change.
+
+---
+
 ## Deferred (explicitly not decided here)
 
 - **Tier 2/3** promotion ingestion and Sherdog crosswalks.

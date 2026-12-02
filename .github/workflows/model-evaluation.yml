@@ -1,0 +1,88 @@
+# Manual walk-forward comparison of regression candidates on the real data.
+#
+# Read-only with respect to production: it restores the latest data bundle, scores the
+# candidates in scripts/evaluate_candidates.py, and writes the comparison to the job
+# summary (readable from the GitHub mobile app) plus a JSON artifact. It never uploads
+# mma-model-state, never exports JSON for mma.ai, and never touches main.
+#
+# Trigger: Actions → "Model evaluation (walk-forward)" → Run workflow.
+
+name: Model evaluation (walk-forward)
+
+on:
+  workflow_dispatch:
+    inputs:
+      years:
+        description: "Evaluation years, e.g. 2015-2026 or 2019,2021,2023-2025"
+        type: string
+        default: "2015-2026"
+      candidates:
+        description: "Comma list: shipped_raw, converged_uniform, empirical_bayes"
+        type: string
+        default: "shipped_raw,converged_uniform,empirical_bayes"
+
+permissions:
+  contents: read
+  actions: read
+
+# Same group as the scheduled pipelines so an evaluation never races a retrain for the
+# bundle it restores.
+concurrency:
+  group: mma-model-pipeline
+  cancel-in-progress: false
+
+env:
+  OMP_NUM_THREADS: 1
+  OPENBLAS_NUM_THREADS: 1
+  MKL_NUM_THREADS: 1
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Restore data CSVs from last run bundle
+        id: restore_bundle
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python scripts/ci_restore_data_bundle.py
+
+      - name: Require restored data
+        if: steps.restore_bundle.outputs.data_restored != 'true'
+        run: |
+          echo "::error::No run bundle could be restored; nothing to evaluate."
+          exit 1
+
+      - name: Walk-forward evaluation
+        env:
+          YEARS: ${{ inputs.years }}
+          CANDIDATES: ${{ inputs.candidates }}
+        run: >-
+          python scripts/evaluate_candidates.py
+          --data-dir ./data
+          --years "$YEARS"
+          --candidates "$CANDIDATES"
+          --out eval_results.json
+          --summary-md eval_summary.md
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: model-evaluation-${{ github.run_id }}
+          path: |
+            eval_results.json
+            eval_summary.md
+          if-no-files-found: warn
+          retention-days: 90
