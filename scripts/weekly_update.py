@@ -200,6 +200,14 @@ def cmd_retrain(args: argparse.Namespace) -> int:
     ufcstats_scraped, espn_scraped = _maybe_refresh_csvs(data_dir, args, "retrain")
     print(f"[weekly_update retrain] load pickle (config + warm state) {model_path}", flush=True)
     pred = MMAPredictor.load(model_path)
+    if getattr(args, "penalty_mode", None):
+        pred.config.model.penalty_mode = args.penalty_mode
+    m = pred.config.model
+    print(
+        f"[weekly_update retrain] regression: penalty_mode={m.penalty_mode} "
+        f"l2_lambda={m.l2_lambda:g} precondition={m.lbfgs_precondition}",
+        flush=True,
+    )
     print(f"[weekly_update retrain] load_data {data_dir}", flush=True)
     pred.load_data(data_dir)
     print("[weekly_update retrain] build_elo ...", flush=True)
@@ -329,7 +337,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Write pickle after refresh so it stores fresh ELO (default: true)",
     )
 
-    sub.add_parser("retrain", parents=[common], help="Full train_regression + save pickle + export (step 6 + 1–5).")
+    sp_t = sub.add_parser("retrain", parents=[common], help="Full train_regression + save pickle + export (step 6 + 1–5).")
+    sp_t.add_argument(
+        "--penalty-mode",
+        choices=("uniform", "empirical_bayes"),
+        default=None,
+        help="Override ModelConfig.penalty_mode from the pickle for this retrain (and save "
+        "it). 'empirical_bayes' estimates one L2 strength per feature group from the data; "
+        "adopt it only after scripts/evaluate_candidates.py says so.",
+    )
 
     return p
 

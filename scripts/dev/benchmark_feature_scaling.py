@@ -73,6 +73,9 @@ def _fit(
         ftol=m.lbfgs_ftol,
         gtol=m.lbfgs_gtol,
         standardize=standardize,
+        # The "raw" arm must be the historical raw-space path, not the (default)
+        # objective-preserving preconditioner — otherwise both arms are well conditioned.
+        precondition=False,
     )
     return model, time.perf_counter() - t0
 

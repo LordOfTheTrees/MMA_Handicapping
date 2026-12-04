@@ -4,6 +4,15 @@ This document records **non-code** design choices for Phase 3: how we search for
 
 **Related code:** `src/config.py` (tunable fields), `src/cli/train.py` (train command shared by `main.py train` and `python -m src.cli.train`), `src/eval/tuning_harness.py` (walk-forward and scoring utilities).
 
+> **2026-12 optimizer fix — read first.** Every fit behind the Phase-3 results below stopped
+> at the L-BFGS iteration cap without converging, and the "Huber" loss was plain
+> cross-entropy. The tuned `l2_lambda` / `huber_delta` therefore describe an early-stopped
+> optimiser, not a penalty. Fits are now preconditioned (same objective, converge in tens to
+> hundreds of iterations, sub-second), and the penalty choice is made by
+> `scripts/evaluate_candidates.py` / the **Model evaluation (walk-forward)** workflow — see
+> **ADR-29** in `architecture-decisions.md`. A full re-run of the random search is not needed
+> for that decision.
+
 ---
 
 ## 1. Goals and metrics

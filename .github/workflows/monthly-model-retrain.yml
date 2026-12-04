@@ -7,7 +7,7 @@
 # ``ufcstats_upcoming_scraped``) — ESPN preferred (reliable in CI), UFCStats as fallback —
 # otherwise both are stale/blocked and we skip re-shipping recycled data.
 #
-# Re-hyperparameterization stays local.
+# Penalty / optimizer comparisons run in Actions: see model-evaluation.yml (ADR-29).
 #
 # Schedule: 1st of month 03:00 EST → 08:00 UTC.
 

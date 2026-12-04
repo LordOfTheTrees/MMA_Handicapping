@@ -10,7 +10,7 @@ See docs/architecture.md Section 10 and docs/todo.md §3.3 for the tuning invent
 import math
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 
 #: Default time-based holdout for Tier-1 **regression** training (fights on/after this
@@ -88,34 +88,42 @@ class ModelConfig:
     elo_mc_gamma_slope_sqrt_year: float = 25.0
     elo_mc_gamma_max: float = 120.0
 
-    # Huber delta for the robust loss function (transition from quadratic to linear).
+    # INERT. Historically the "Huber delta" of a robust loss, but both branches of that
+    # loss computed plain cross-entropy, so this value never affected a fit. Kept only
+    # because the JSON export (and mma.ai) carry the key. Do not tune it.
     huber_delta: float = 1.2722524258387735
 
-    # L2 regularization weight on regression coefficients.
+    # L2 regularization weight on raw-space regression coefficients (penalty_mode="uniform").
+    # NOTE: this value came out of a Phase-3 sweep whose fits never converged (they stopped
+    # at the iteration cap), so it reflects early stopping as much as the penalty. Against a
+    # loss summed over ~8.4k fights it is effectively negligible. See
+    # docs/hyperparameter-tuning.md ("2026-12 optimizer fix").
     l2_lambda: float = 0.00012812385533133005
 
-    # --- Feature scaling ---------------------------------------------------
-    # Fit on X / column-std instead of raw X, then transform the coefficients back so
-    # ``W`` stays in raw-feature space and nothing downstream changes.
+    # How the L2 strengths are chosen at train time.
+    #   "uniform"         — one ``l2_lambda`` on every raw-space coefficient.
+    #   "empirical_bayes" — one prior precision per feature group
+    #                       (``src.matchup.interactions.PENALTY_GROUPS``), estimated from the
+    #                       training data by evidence maximisation on every retrain
+    #                       (``src.model.evidence``). No hand-picked strengths.
+    penalty_mode: str = "uniform"
+
+    # Per-feature L2 strengths actually used by the last fit when penalty_mode is
+    # "empirical_bayes" (written by training, read by bootstrap refits). None otherwise.
+    l2_per_feature: Optional[Tuple[float, ...]] = None
+
+    # --- Penalise standardised coefficients (a different prior; off) -----
+    # True = fit on X / column-std AND apply L2 to the *scaled* coefficients, i.e. assume
+    # every feature deserves the same penalty per standard deviation. That assumption does
+    # not hold for this feature set: ELO should dominate, ``stance_mismatch`` is binary and
+    # symmetric (it can only move the method split), age acts nonlinearly, and the SDs
+    # drift between retrains. Kept for comparison only.
     #
-    # Why it matters: the 12 columns span ~4 orders of magnitude (elo_differential ±572,
-    # age_diff_days in the thousands, grappler_score_diff ±0.32) and share one
-    # ``l2_lambda``. Since L2 penalises coefficient magnitude and coefficients scale
-    # inversely with their feature, the style axes are currently regularised roughly a
-    # thousand times harder than ELO — almost certainly not what ``l2_lambda`` was tuned
-    # to mean. Scaling makes the penalty scale-free and drops the Hessian condition
-    # number, so L-BFGS-B needs far fewer iterations.
+    # The *speed* benefit people wanted from this flag now comes from
+    # ``lbfgs_precondition`` (below), which rescales for the optimiser without changing
+    # the objective. Choosing *penalty strengths* from data is ``penalty_mode``.
     #
-    # Only the *scale* is normalised, never the mean: the model has no intercept term
-    # (``logits = X @ W.T``), so mean-centring would push a per-class bias into the fit
-    # with nowhere to store it, changing the model class rather than just its
-    # conditioning. Dividing by the column std is exactly invertible; subtracting the
-    # mean is not.
-    #
-    # Left off by default on purpose. Turning it on changes what ``l2_lambda`` means, so
-    # the shipped ``huber_delta`` / ``l2_lambda`` no longer apply — re-run the Phase-3
-    # tuning sweep before enabling it in production. Measure first with
-    # ``scripts/dev/benchmark_feature_scaling.py``.
+    # The model has no intercept, so only the scale is ever normalised, never the mean.
     standardize_features: bool = False
 
     # --- L-BFGS-B (point fit + bootstrap refits align on these defaults) ---
@@ -124,6 +132,12 @@ class ModelConfig:
     lbfgs_max_iter: int = 10_000
     lbfgs_ftol: float = 1e-12
     lbfgs_gtol: float = 1e-7
+
+    # Optimise over X / column_std with the penalty still on raw coefficients: identical
+    # objective and minimiser, far better conditioning (the raw path stalled at the
+    # iteration cap on every retrain). False reproduces the historical raw path, for
+    # evaluations that compare against previously shipped fits only.
+    lbfgs_precondition: bool = True
 
     def elo_mc_gamma_for_days_idle(self, days_idle: int) -> float:
         """

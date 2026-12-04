@@ -1,10 +1,11 @@
 """
-6-class multinomial logistic regression with a robust Huber-style loss.
+6-class multinomial logistic regression (cross-entropy + L2).
 
 Architecture responsibilities (Section 7):
   - Softmax over 6 mutually exclusive fight outcome classes
   - Every coefficient has an exact, readable interpretation
-  - Robust loss downweights outlier fights relative to standard MLE
+  - L2-penalised maximum likelihood (the historical "Huber" tail was a no-op;
+    ``delta`` is retained only for config / export compatibility)
   - L-BFGS-B optimisation — no black-box components
   - Exact additive decomposition of any prediction (no approximation)
 
@@ -211,7 +212,7 @@ def _log_softmax(logits: np.ndarray) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------
-# Robust Huber loss
+# Loss
 # ---------------------------------------------------------------------------
 
 def column_scales(X: np.ndarray) -> np.ndarray:
@@ -229,6 +230,71 @@ def column_scales(X: np.ndarray) -> np.ndarray:
     return scales
 
 
+#: Rough per-row curvature of the multinomial NLL along one standardised column
+#: (~ p(1-p) averaged over classes). Only sets the balance between data and penalty
+#: curvature in :func:`preconditioner_scales`; any value of this order works.
+_CURVATURE_PER_ROW = 0.2
+
+
+def preconditioner_scales(X: np.ndarray, l2: "float | np.ndarray") -> np.ndarray:
+    """
+    Per-column divisor that makes each coefficient direction's curvature ~1.
+
+    Raw-space curvature along column ``j`` is roughly ``c·N·sd_j² + 2·λ_j`` (data + L2).
+    Dividing the column by ``sqrt(sd_j² + 2·λ_j / (c·N))`` brings both parts to O(1). With a
+    negligible penalty this is just the column SD; with a very strong one (a feature the
+    empirical-Bayes step has effectively switched off) the penalty would otherwise dominate
+    and stall L-BFGS again. It is still a pure change of variables — the objective and its
+    minimiser do not depend on it.
+    """
+    base = column_scales(X)
+    n = max(int(X.shape[0]), 1)
+    lam = np.broadcast_to(np.asarray(l2, dtype=np.float64), base.shape)
+    return np.sqrt(base ** 2 + 2.0 * lam / (_CURVATURE_PER_ROW * n))
+
+
+def _nll_and_grad(
+    params: np.ndarray,
+    X: np.ndarray,
+    y: np.ndarray,
+    l2: "float | np.ndarray",
+    penalty_scale: Optional[np.ndarray] = None,
+) -> Tuple[float, np.ndarray]:
+    """
+    Summed multinomial negative log-likelihood + L2 penalty, and its gradient.
+
+    params : flattened ``(N_CLASSES, n_features)`` coefficients *in the space of X*.
+    l2 : penalty strength — a scalar, or one value per feature column (shared across
+        the six class rows).
+    penalty_scale : when the optimiser runs over a rescaled design ``X / s`` the
+        coefficients it holds are ``W_s = W_raw * s``. Passing ``s`` here applies the
+        penalty to ``W_raw = W_s / s``, so the objective — and therefore its minimiser —
+        is *identical* to fitting raw ``X``. Only the conditioning changes. ``None``
+        penalises ``params`` as given.
+
+    Vectorised: one matrix product per call, no per-sample Python loop.
+    """
+    n_samples, n_features = X.shape
+    W = params.reshape(N_CLASSES, n_features)
+
+    log_p = _log_softmax(X @ W.T)                        # (N, K)
+    rows = np.arange(n_samples)
+    loss = -float(np.sum(log_p[rows, y]))
+
+    g_logits = np.exp(log_p)                             # p
+    g_logits[rows, y] -= 1.0                             # p - onehot(y)
+    grad = g_logits.T @ X                                # (K, F)
+
+    lam = np.broadcast_to(np.asarray(l2, dtype=np.float64), (n_features,))
+    if penalty_scale is None:
+        coef_w = lam                                     # penalty  sum_j lam_j * W_kj^2
+    else:
+        coef_w = lam / np.asarray(penalty_scale, dtype=np.float64) ** 2
+    loss += float(np.sum(coef_w * W ** 2))
+    grad = grad + 2.0 * coef_w * W
+    return loss, grad.ravel()
+
+
 def _robust_nll_and_grad(
     params: np.ndarray,
     X: np.ndarray,
@@ -237,52 +303,15 @@ def _robust_nll_and_grad(
     l2_lambda: float,
 ) -> Tuple[float, np.ndarray]:
     """
-    Compute robust negative log-likelihood and its gradient.
+    Backward-compatible wrapper around :func:`_nll_and_grad`.
 
-    For observations where -log p(true class) < delta: standard NLL.
-    For outliers beyond delta: linear penalty (Huber tail).
-
-    This downweights fights that are very poorly fit by the current coefficients —
-    either genuine noise or era-mismatched observations.
-
-    Returns (loss, gradient) as required by scipy.optimize.minimize with jac=True.
+    Historically this carried a "Huber tail" past ``delta``, but both branches computed
+    the same value and the same gradient, so the fitted model was always plain
+    cross-entropy. ``delta`` is accepted and ignored; results match the old per-sample
+    loop to floating-point summation order.
     """
-    n_samples, n_features = X.shape
-    W = params.reshape(N_CLASSES, n_features)           # (K, F)
-
-    logits = X @ W.T                                     # (N, K)
-    log_p = _log_softmax(logits)                         # (N, K)
-    p = np.exp(log_p)                                    # (N, K)
-
-    total_loss = 0.0
-    # Gradient of loss w.r.t. logits, accumulated per sample
-    grad_logits = np.zeros_like(logits)                  # (N, K)
-
-    for i in range(n_samples):
-        lp_true = log_p[i, y[i]]
-        neg_lp = -lp_true
-
-        if neg_lp <= delta:
-            # Standard cross-entropy loss and gradient
-            total_loss += neg_lp
-            g = p[i].copy()
-            g[y[i]] -= 1.0
-        else:
-            # Huber linear tail: loss grows linearly past delta
-            total_loss += delta + (neg_lp - delta)      # == neg_lp (same value, different branch)
-            # Gradient is the same form — Huber in log-prob space has identical
-            # gradient structure because d(-lp)/d(logit) = (p - e_y)
-            g = p[i].copy()
-            g[y[i]] -= 1.0
-
-        grad_logits[i] = g
-
-    # L2 regularisation
-    l2 = l2_lambda * np.sum(W ** 2)
-    total_loss += l2
-
-    grad_W = grad_logits.T @ X + 2.0 * l2_lambda * W    # (K, F)
-    return total_loss, grad_W.ravel()
+    del delta
+    return _nll_and_grad(params, X, y, l2_lambda)
 
 
 # ---------------------------------------------------------------------------
@@ -306,7 +335,7 @@ class ConvergenceError(RuntimeError):
 
 class MultinomialLogisticModel:
     """
-    6-class multinomial logistic regression with a robust Huber loss.
+    6-class multinomial logistic regression (cross-entropy + L2).
 
     The coefficient matrix W has shape (N_CLASSES, n_features).
     W[k, j] is the contribution of feature j to the log-odds of class k.
@@ -336,6 +365,10 @@ class MultinomialLogisticModel:
         #: either way — this is a record of how the fit got there, not a transform
         #: callers need to apply.
         self.feature_scale: Optional[np.ndarray] = None
+        #: Whether the last ``fit`` used the objective-preserving preconditioner.
+        self.preconditioned: bool = False
+        #: Per-feature L2 strengths used by the last ``fit`` (``None`` = scalar ``l2_lambda``).
+        self.l2_per_feature: Optional[np.ndarray] = None
 
     def __setstate__(self, state: dict) -> None:
         """Pickle migration: models trained before convergence was recorded lack those fields."""
@@ -346,6 +379,8 @@ class MultinomialLogisticModel:
             ("n_iter", None),
             ("final_loss", None),
             ("feature_scale", None),
+            ("preconditioned", False),
+            ("l2_per_feature", None),
         ):
             if name not in self.__dict__:
                 setattr(self, name, default)
@@ -365,53 +400,74 @@ class MultinomialLogisticModel:
         gtol: float = 1e-7,
         strict: bool = False,
         standardize: bool = False,
+        precondition: bool = True,
+        l2_per_feature: Optional[np.ndarray] = None,
+        init_W: Optional[np.ndarray] = None,
     ) -> "MultinomialLogisticModel":
         """
         Fit coefficients using L-BFGS-B.
 
         X : (n_samples, n_features)  float
         y : (n_samples,)             int in [0, N_CLASSES)
-        ftol, gtol : passed to ``scipy.optimize.minimize`` (L-BFGS-B). Tuning / pilot
-            can relax these; defaults match historical behavior.
+        ftol, gtol : passed to ``scipy.optimize.minimize`` (L-BFGS-B).
         strict : raise :class:`ConvergenceError` when L-BFGS-B reports failure instead of
             keeping whatever iterate it stopped on. Callers that ship the coefficients —
             ``MMAPredictor.train_regression`` and therefore the retrain workflows — pass
             True. Bootstrap resampling leaves it False: individual draws are allowed to
             struggle, and the caller counts them rather than aborting the whole run.
-        standardize : optimise over ``X / column_std`` rather than raw ``X``, then divide
-            the result back so ``self.W`` is in raw-feature space regardless. This is a
-            pure reconditioning — same model, same predictions modulo the regulariser —
-            that makes ``l2_lambda`` scale-free and cuts the Hessian condition number.
-
-            Only the scale is normalised. The model has no intercept
-            (``logits = X @ W.T``), so mean-centring would move a per-class bias into the
-            fit that there is nowhere to put; ``W_raw = W_scaled / scale`` is exact,
-            whereas un-centring is not. See ``ModelConfig.standardize_features``.
-
-            Because the L2 term then acts on scaled coefficients, a tuned ``l2_lambda``
-            does **not** carry over. Re-tune before enabling this in production.
+        precondition : optimise over ``X / column_std`` **with the penalty still applied
+            to raw-space coefficients**. The objective is unchanged — same minimiser, same
+            model, same meaning of ``l2_lambda`` — only the Hessian's conditioning
+            improves. The raw columns span ~4 orders of magnitude, which left the raw
+            path stalled at the iteration cap; preconditioning is the fix for that and is
+            on by default. ``False`` reproduces the historical raw-space optimisation path
+            (kept so evaluations can compare against the previously shipped fits).
+        standardize : a *different model*: optimise over ``X / column_std`` and penalise
+            the **scaled** coefficients, i.e. assume every feature deserves the same L2
+            per standard deviation. That prior is not appropriate for this feature set
+            (ELO should dominate; ``stance_mismatch`` is binary and symmetric; age is
+            nonlinear), so it is off by default and kept only for comparison. When True
+            it takes precedence over *precondition*.
+        l2_per_feature : optional per-column penalty strengths (length ``n_features``,
+            shared across class rows) that replace the scalar ``l2_lambda`` for this fit.
+            Used by the empirical-Bayes group penalty (:mod:`src.model.evidence`).
+        init_W : optional warm start, raw-feature space ``(N_CLASSES, n_features)``.
 
         Regardless of *strict*, the outcome is recorded on the model (``converged``,
         ``convergence_message``, ``n_iter``, ``final_loss``) so callers and the artifact
-        export can report it. A non-converged fit is never silently indistinguishable
-        from a converged one.
+        export can report it. ``final_loss`` is the raw-space objective either way.
 
         Raises:
             ConvergenceError: if *strict* and L-BFGS-B did not report success.
         """
-        init_params = np.zeros(N_CLASSES * self.n_features)
+        n_features = X.shape[1]
+        l2 = (
+            np.asarray(l2_per_feature, dtype=np.float64)
+            if l2_per_feature is not None
+            else float(self.l2_lambda)
+        )
 
         if standardize:
             scale = column_scales(X)
-            X_fit = X / scale
+            penalty_scale = None            # penalise scaled coefficients (different prior)
+        elif precondition:
+            scale = preconditioner_scales(X, l2)
+            penalty_scale = scale           # penalise raw coefficients (same objective)
         else:
             scale = None
-            X_fit = X
+            penalty_scale = None
+        X_fit = X if scale is None else X / scale
+
+        if init_W is None:
+            x0 = np.zeros(N_CLASSES * n_features)
+        else:
+            W0 = np.asarray(init_W, dtype=np.float64).reshape(N_CLASSES, n_features)
+            x0 = (W0 if scale is None else W0 * scale).ravel()
 
         result = minimize(
-            fun=_robust_nll_and_grad,
-            x0=init_params,
-            args=(X_fit, y, self.delta, self.l2_lambda),
+            fun=_nll_and_grad,
+            x0=x0,
+            args=(X_fit, y, l2, penalty_scale),
             method="L-BFGS-B",
             jac=True,
             options={"maxiter": max_iter, "ftol": ftol, "gtol": gtol},
@@ -422,16 +478,21 @@ class MultinomialLogisticModel:
         self.n_iter = int(result.nit)
         self.final_loss = float(result.fun)
         self.feature_scale = scale
+        self.preconditioned = bool(precondition and not standardize)
+        self.l2_per_feature = (
+            None if l2_per_feature is None else np.asarray(l2_per_feature, dtype=np.float64).copy()
+        )
 
         if verbose:
             ok = "ok" if result.success else "check"
+            mode = "standardized" if standardize else ("preconditioned" if precondition else "raw")
             print(
-                f"  [regression] L-BFGS-B finished ({ok}): "
+                f"  [regression] L-BFGS-B finished ({ok}, {mode}): "
                 f"n_iter={result.nit}, message={result.message}",
                 flush=True,
             )
             print(
-                f"  [regression]   final robust NLL: {result.fun:.6f}  "
+                f"  [regression]   final NLL + L2: {result.fun:.6f}  "
                 f"scipy success={result.success}",
                 flush=True,
             )
@@ -439,19 +500,18 @@ class MultinomialLogisticModel:
         if not self.converged:
             detail = (
                 f"L-BFGS-B did not converge after {self.n_iter} iterations "
-                f"(final robust NLL {self.final_loss:.6f}): {self.convergence_message}"
+                f"(final loss {self.final_loss:.6f}): {self.convergence_message}"
             )
             if strict:
                 raise ConvergenceError(
                     detail + ". Coefficients were NOT stored; refusing to ship a "
-                    "non-converged fit. Loosen ftol/gtol or raise lbfgs_max_iter "
-                    "in ModelConfig if this is expected.",
+                    "non-converged fit.",
                     n_iter=self.n_iter,
                     final_loss=self.final_loss,
                 )
             print(f"  [regression] WARNING: {detail}", flush=True)
 
-        W_fit = result.x.reshape(N_CLASSES, self.n_features)
+        W_fit = result.x.reshape(N_CLASSES, n_features)
         # Back to raw-feature space: logits are (X / scale) @ W_fit.T == X @ (W_fit / scale).T,
         # so dividing each column of W_fit by that column's divisor reproduces the same
         # logits from unscaled inputs. Everything downstream — predict_proba, the

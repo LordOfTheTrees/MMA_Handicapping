@@ -90,6 +90,11 @@ def _migrate_model_config_lbfgs_fields(model: Optional[object]) -> None:
         "lbfgs_max_iter": 10_000,
         "lbfgs_ftol": 1e-12,
         "lbfgs_gtol": 1e-7,
+        # Pickles from before the optimizer fix still get the fixed optimizer on retrain:
+        # the objective is identical, only convergence changes.
+        "lbfgs_precondition": True,
+        "penalty_mode": "uniform",
+        "l2_per_feature": None,
     }
     for key, val in defaults.items():
         if not hasattr(model, key):
@@ -511,12 +516,46 @@ class MMAPredictor:
             f"  [train] matrix shape {self._X_train.shape}, fitting multinomial regression ...",
             flush=True,
         )
+        m = self.config.model
+        mode = getattr(m, "penalty_mode", "uniform")
+        l2_vec = None
+        evidence_audit = None
+        if mode == "empirical_bayes":
+            from .model.evidence import fit_empirical_bayes, format_evidence_report
+            from .matchup.interactions import PENALTY_GROUPS
+
+            print("  [train] penalty_mode=empirical_bayes: estimating group L2 strengths ...", flush=True)
+            ev = fit_empirical_bayes(
+                self._X_train,
+                self._y_train,
+                list(FEATURE_NAMES),
+                PENALTY_GROUPS,
+                init_lambda=m.l2_lambda,
+                lbfgs_max_iter=m.lbfgs_max_iter,
+                ftol=m.lbfgs_ftol,
+                gtol=m.lbfgs_gtol,
+            )
+            print(format_evidence_report(ev), flush=True)
+            l2_vec = ev.l2_per_feature
+            evidence_audit = {
+                "group_lambda": {g: float(v) for g, v in ev.group_lambda.items()},
+                "group_gamma": {g: float(v) for g, v in ev.group_gamma.items()},
+                "iterations": int(ev.n_iter),
+                "converged": bool(ev.converged),
+                "log_evidence": float(ev.log_evidence),
+            }
+            # Bootstrap refits read the strengths from config so they carry the same prior.
+            m.l2_per_feature = tuple(float(v) for v in l2_vec)
+        elif mode == "uniform":
+            m.l2_per_feature = None
+        else:
+            raise ValueError(f"unknown ModelConfig.penalty_mode {mode!r}")
+
         self.regression = MultinomialLogisticModel(
             n_features=self._X_train.shape[1],
-            delta=self.config.model.huber_delta,
-            l2_lambda=self.config.model.l2_lambda,
+            delta=m.huber_delta,
+            l2_lambda=m.l2_lambda,
         )
-        m = self.config.model
         # strict=True: these are the coefficients that get exported and served. The monthly
         # retrain runs unattended, so a non-converged optimisation has to stop the pipeline
         # rather than print a warning nobody reads.
@@ -529,6 +568,8 @@ class MMAPredictor:
             gtol=m.lbfgs_gtol,
             strict=True,
             standardize=m.standardize_features,
+            precondition=getattr(m, "lbfgs_precondition", True),
+            l2_per_feature=l2_vec,
         )
 
         if self.regression.W is not None:
@@ -545,6 +586,16 @@ class MMAPredictor:
                 "final_loss": self.regression.final_loss,
                 "message": self.regression.convergence_message,
                 "standardized_features": bool(m.standardize_features),
+                "preconditioned": bool(self.regression.preconditioned),
+            }
+            audit["penalty"] = {
+                "mode": mode,
+                "l2_lambda": float(m.l2_lambda),
+                "l2_per_feature": (
+                    None if l2_vec is None
+                    else {f: float(v) for f, v in zip(FEATURE_NAMES, l2_vec)}
+                ),
+                "empirical_bayes": evidence_audit,
             }
             self.training_regression_audit = audit
 
