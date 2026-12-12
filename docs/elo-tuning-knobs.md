@@ -2,13 +2,13 @@
 
 Defaults live in [`src/config.py`](../src/config.py) (`ELOConfig`). Method scaling is in [`src/elo/elo.py`](../src/elo/elo.py) (`_K_SCALE`). **`logistic_divisor`** in config feeds `expected_score` (default **300**).
 
-**Sequential tuning:** Change **one** knob at a time when experimenting; **retrain** after changes. Current repo defaults: **`k_base` = 100**, **`logistic_divisor` = 300** (baseline `k_base` was 32, divisor was 400).
+**Sequential tuning:** Change **one** knob at a time when experimenting; **retrain** after changes. Current repo defaults live in [`src/config.py`](../src/config.py) (frozen Phase 3 winner): **`k_base` ≈ 106.5**, **`logistic_divisor` ≈ 329** (baseline `k_base` was 32, divisor was 400). [`elo-modeling-status.md`](elo-modeling-status.md) rounds **`k_base`** to **100** for readability.
 
 Changing ELO dynamics changes **`elo_differential`** (and uncertainty) fed into the regression — after substantive tweaks, **retrain** the multinomial model and re-check calibration.
 
 ---
 
-## 1. `k_base` (currently **60**; baseline was **32**)
+## 1. `k_base` (currently **~106.5** in `src/config.py`; baseline was **32**)
 
 **Role:** Scales every decisive fight’s ELO step:
 
@@ -105,8 +105,8 @@ Interact with **P** (layoff-inflated or not): after a long layoff, **P** is big,
 
 ## Quick “what to turn first?”
 
-1. **`k_base`** — “ratings should move more / less.” (**Now 100.**)  
-2. **`logistic_divisor`** — “what does +100 ELO **mean** in win %?” (**Now 300.**)  
+1. **`k_base`** — “ratings should move more / less.” (**Now ~106.5** in config.)  
+2. **`logistic_divisor`** — “what does +100 ELO **mean** in win %?” (**Now ~329** in config.)  
 3. **`_K_SCALE`** — how much **method** vs **opponent surprise** drives steps. (**KO/submission** multipliers **1.5**.)  
 4. **Kalman `R` and process noise** — **smoothing vs reactivity** and **uncertainty** bands. (**Process noise** **0.01**/day.)
 
